@@ -1,7 +1,7 @@
 {
   "name": "ternimal",
   "displayName": "Ternimal",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Skills for working on your own hosts through tern mcp: setting it up, and operating hosts under policy-bound commands, file transfers, background jobs and terminals with approval prompts, redaction and an audit log.",
   "author": {
     "name": "Ternimal",
