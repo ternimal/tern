@@ -158,13 +158,13 @@ intentional and are **not** vulnerabilities:
   honoured, so a restriction the operator expected is never silently ignored.
   List the plain public key instead. Public-key auth takes Ed25519, ECDSA
   (nistp256, nistp384, nistp521) and RSA keys of 1024 to 8192 bits with the
-  exponent 65537. Any other key (DSA, security keys such as sk-ssh-ed25519,
-  RSA keys of another size or exponent, and an Ed25519 key that is a point
-  of small order, for which a signature needs no private key) is skipped
-  with a warning (a line tern cannot read at all, such as a key of a kind it
-  does not know, is skipped without one), refused by the client that would
-  use it, and refused unchecked when offered, so an unauthenticated peer
-  cannot make the agent check a costly signature: an agent with no keys
+  exponent 65537. Any other key (security keys such as sk-ssh-ed25519, RSA
+  keys of another size or exponent, and an Ed25519 key that is a point of
+  small order, for which a signature needs no private key) is skipped with a
+  warning (a line tern cannot read at all, such as a DSA key or a key of a
+  kind it does not know, is skipped without one), refused by the client that
+  would use it, and refused unchecked when offered, so an unauthenticated
+  peer cannot make the agent check a costly signature: an agent with no keys
   listed checks none, the costliest it checks (P-521, 8192-bit RSA) take a
   few milliseconds, at most as many run at once as the agent has CPUs, and
   those slow checks take at most half of its CPU time. A check waits only

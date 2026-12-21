@@ -100,9 +100,10 @@ read the file but not change it, and it is taken.
 `authorized_keys` options such as `from=`, `command=` or `restrict`, and
 certificate lines, are not supported. Such a line is skipped with a warning
 rather than granted access, so list the plain public key instead. A key of a
-kind tern does not take (DSA, security keys, RSA under 1024 or over 8192 bits
-or with an exponent other than 65537, an Ed25519 key of small order) is
-skipped with a warning too.
+kind tern does not take (security keys, RSA under 1024 or over 8192 bits or
+with an exponent other than 65537, an Ed25519 key of small order) is skipped
+with a warning too. A line tern cannot read at all, such as a DSA key, is
+skipped without one.
 
 ## `tern1:` and config files
 

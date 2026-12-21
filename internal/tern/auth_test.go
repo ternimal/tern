@@ -171,8 +171,9 @@ func TestListedKeys(t *testing.T) {
 }
 
 // An agent spends nothing on a signature it could never accept: with no keys
-// listed it checks none, and a key of a kind it does not take (DSA here, even
-// one put on the list behind LoadAuthorizedKeys's back) is refused unchecked.
+// listed it checks none, and a key of a kind it does not take (a security key
+// here, even one put on the list behind LoadAuthorizedKeys's back) is refused
+// unchecked, as is a DSA key, which x/crypto/ssh no longer parses.
 func TestPubkeySignatureNotCheckedWhenNoKeyCouldPass(t *testing.T) {
 	checks := countSigChecks(t)
 	signer, _ := newSSHKey(t)
@@ -182,26 +183,49 @@ func TestPubkeySignatureNotCheckedWhenNoKeyCouldPass(t *testing.T) {
 	if n := checks.Load(); n != 0 {
 		t.Errorf("with no keys listed, %d signatures were checked", n)
 	}
-	dsaPub := dsaKey(t).pub
-	ac := &AuthConfig{Keys: keyMap(dsaPub)}
-	desc, ok := runHandshake(t, ac, methodPubkey, "", otherKeySigner{signer, dsaPub})
-	if ok {
-		t.Fatal("a DSA key was accepted")
-	}
-	if n := checks.Load(); n != 0 {
-		t.Errorf("a DSA key's signature was checked %d times", n)
-	}
-	if !strings.Contains(desc, "ssh-dss keys are not accepted") {
-		t.Errorf("the log does not say why: %q", desc)
+	for _, c := range []struct {
+		name string
+		pub  ssh.PublicKey
+		why  string // in the log; a key that does not parse has no reason there
+	}{
+		{"a security key", skKey(t), "sk-ssh-ed25519@openssh.com keys are not accepted"},
+		{"a DSA key", dsaKey(t).pub, ""},
+	} {
+		checks.Store(0)
+		ac := &AuthConfig{Keys: keyMap(c.pub)}
+		desc, ok := runHandshake(t, ac, methodPubkey, "", otherKeySigner{signer, c.pub})
+		if ok {
+			t.Fatalf("%s was accepted", c.name)
+		}
+		if n := checks.Load(); n != 0 {
+			t.Errorf("%s: its signature was checked %d times", c.name, n)
+		}
+		if !strings.Contains(desc, c.why) {
+			t.Errorf("%s: the log does not say why: %q", c.name, desc)
+		}
 	}
 }
 
 // testDSAKey is a DSA key in its ssh form, and in the PEM form of a private
-// key file. Only its kind matters, so its numbers are random ones of the sizes
+// key file. x/crypto/ssh no longer parses DSA keys, so the ssh form is a
+// rawKey. Only its kind matters, so its numbers are random ones of the sizes
 // an ssh-dss key has.
 type testDSAKey struct {
 	pub ssh.PublicKey
 	pem []byte
+}
+
+// rawKey is a public key of a kind x/crypto/ssh does not parse, in its wire
+// form.
+type rawKey struct {
+	kind string
+	blob []byte
+}
+
+func (k rawKey) Type() string    { return k.kind }
+func (k rawKey) Marshal() []byte { return k.blob }
+func (k rawKey) Verify([]byte, *ssh.Signature) error {
+	return errors.New("no verifier for " + k.kind + " keys")
 }
 
 func dsaKey(t *testing.T) testDSAKey {
@@ -215,13 +239,10 @@ func dsaKey(t *testing.T) testDSAKey {
 	}
 	p, q, g := num(1024), num(160), big.NewInt(2)
 	y, x := num(1000), num(150)
-	pub, err := ssh.ParsePublicKey(ssh.Marshal(struct {
+	pub := rawKey{"ssh-dss", ssh.Marshal(struct {
 		Name       string
 		P, Q, G, Y *big.Int
-	}{"ssh-dss", p, q, g, y}))
-	if err != nil {
-		t.Fatal(err)
-	}
+	}{"ssh-dss", p, q, g, y})}
 	der, err := asn1.Marshal(struct {
 		Version       int
 		P, Q, G, Y, X *big.Int
@@ -230,6 +251,25 @@ func dsaKey(t *testing.T) testDSAKey {
 		t.Fatal(err)
 	}
 	return testDSAKey{pub, pem.EncodeToMemory(&pem.Block{Type: "DSA PRIVATE KEY", Bytes: der})}
+}
+
+// skKey returns a security key, which x/crypto/ssh parses and public-key
+// auth does not take.
+func skKey(t *testing.T) ssh.PublicKey {
+	t.Helper()
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk, err := ssh.ParsePublicKey(ssh.Marshal(struct {
+		Name        string
+		Key         []byte
+		Application string
+	}{ssh.KeyAlgoSKED25519, edPub, "ssh:"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sk
 }
 
 // rsaPublicKey returns an RSA public key with a modulus of exactly bits
@@ -266,17 +306,9 @@ func TestAuthKeyKinds(t *testing.T) {
 		return pk
 	}
 	_, ed := newSSHKey(t)
-	edPub, _, _ := ed25519.GenerateKey(rand.Reader)
-	sk, err := ssh.ParsePublicKey(ssh.Marshal(struct {
-		Name        string
-		Key         []byte
-		Application string
-	}{ssh.KeyAlgoSKED25519, edPub, "ssh:"}))
-	if err != nil {
-		t.Fatal(err)
-	}
 	caSigner, _ := newSSHKey(t)
-	cert := &ssh.Certificate{Key: ed, CertType: ssh.UserCert, ValidBefore: ssh.CertTimeInfinity}
+	cert := &ssh.Certificate{Key: ed, CertType: ssh.UserCert, ValidPrincipals: []string{"user"},
+		ValidBefore: ssh.CertTimeInfinity}
 	if err := cert.SignCert(rand.Reader, caSigner); err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +332,7 @@ func TestAuthKeyKinds(t *testing.T) {
 		{"rsa e=3", rsaPublicKey(t, 2048, 3), false, false},
 		{"rsa e=0xffffff", rsaPublicKey(t, 2048, 0xffffff), false, false},
 		{"dsa", dsaKey(t).pub, false, false},
-		{"sk-ssh-ed25519", sk, false, false},
+		{"sk-ssh-ed25519", skKey(t), false, false},
 		{"certificate", cert, false, false},
 	} {
 		q, err := sigQueue(c.key)
@@ -558,22 +590,38 @@ func offerKey(t *testing.T, ac *AuthConfig, blob, sigBlob []byte) (string, bool)
 }
 
 // The client refuses a key no agent accepts when it loads it, saying why,
-// rather than leaving the agent to refuse it without a reason.
+// rather than leaving the agent to refuse it without a reason: an Ed25519 key
+// of small order, and a DSA key, which x/crypto/ssh no longer reads.
 func TestClientRefusesKeyNotAccepted(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "id_dsa")
-	if err := os.WriteFile(path, dsaKey(t).pem, 0o600); err != nil {
+	smallOrder := ed25519.PrivateKey(append(make([]byte, ed25519.SeedSize), ed25519SmallOrderY[0][:]...))
+	block, err := ssh.MarshalPrivateKey(smallOrder, "")
+	if err != nil {
 		t.Fatal(err)
 	}
-	err := PreloadKey(path)
-	if err == nil || !strings.Contains(err.Error(), "ssh-dss keys are not accepted") {
-		t.Fatalf("a DSA key was loaded, or refused without the reason: %v", err)
-	}
-	c, s := net.Pipe()
-	defer c.Close()
-	defer s.Close()
-	go io.Copy(io.Discard, s)
-	if err := clientAuthenticate(c, nil, path, ""); err == nil {
-		t.Fatal("a DSA key was used to authenticate")
+	for _, k := range []struct {
+		name, file string
+		pem        []byte
+		why        string
+	}{
+		{"an Ed25519 key of small order", "id_ed25519", pem.EncodeToMemory(block), "Ed25519 keys of small order are not accepted"},
+		{"a DSA key", "id_dsa", dsaKey(t).pem, "DSA"},
+	} {
+		path := filepath.Join(t.TempDir(), k.file)
+		if err := os.WriteFile(path, k.pem, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := PreloadKey(path)
+		if err == nil || !strings.Contains(err.Error(), k.why) {
+			t.Fatalf("%s was loaded, or refused without the reason: %v", k.name, err)
+		}
+		c, s := net.Pipe()
+		go io.Copy(io.Discard, s)
+		err = clientAuthenticate(c, nil, path, "")
+		c.Close()
+		s.Close()
+		if err == nil {
+			t.Fatalf("%s was used to authenticate", k.name)
+		}
 	}
 }
 
@@ -1059,8 +1107,10 @@ func TestAuthorizedKeysSkipsCertificates(t *testing.T) {
 
 	userSSH, _ := ssh.NewPublicKey(userPub)
 	cert := &ssh.Certificate{Key: userSSH, CertType: ssh.UserCert, KeyId: "k",
-		ValidBefore: ssh.CertTimeInfinity}
-	cert.SignCert(rand.Reader, caSigner)
+		ValidPrincipals: []string{"user"}, ValidBefore: ssh.CertTimeInfinity}
+	if err := cert.SignCert(rand.Reader, caSigner); err != nil {
+		t.Fatal(err)
+	}
 
 	plainSSH, _ := ssh.NewPublicKey(plainPub)
 	path := filepath.Join(t.TempDir(), "ak")
